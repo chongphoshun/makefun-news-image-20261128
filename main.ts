@@ -305,7 +305,7 @@ const MAINS: Main[] = [
   { n: '6', kicker: 'JERUSALEM - POLITICS', conf: 'ON RECORD', head: 'NETANYAHU OFFERS UNITY DEAL, WOULD GO SECOND', deck: 'Fighting to stay in power, he offers rival Eisenkot the first turn as premier.', src: 'REUTERS' },
   { n: '7', kicker: 'KYIV - WAR', conf: 'ON RECORD', head: 'ZELENSKY: LIBYA SHIP STRIKE NOT COORDINATED', deck: 'Kyiv says its sinking of a Russian warship off Libya was its own operation.', src: 'REUTERS' },
   { n: '8', kicker: 'KYIV - DIPLOMACY', conf: 'ON RECORD', head: "ZELENSKY QUESTIONS 'STRANGE' TRUMP-PUTIN TIES", deck: 'In a BBC interview he urges Washington to press Putin, not befriend him.', src: 'BBC' },
-  { n: '9', kicker: 'TAIPEI - ELECTION', conf: 'OFFICIAL', head: 'TAIWAN VOTES AS CHINA SENDS WARPLANES', deck: 'Local polls across 22 cities, plus a nuclear referendum, under 33 jets and 8 ships.', src: 'AP' },
+  { n: '9', kicker: 'TAIPEI - ELECTION', conf: 'OFFICIAL', head: 'TAIWAN: KMT HOLDS ON, NUCLEAR VOTE PASSES', deck: 'KMT takes 11 of 22 races; nuclear vote passes as China sends jets.', src: 'AP - CNA' },
   { n: '10', kicker: 'RIYADH - WAR', conf: 'REPORTED', head: 'SAUDI SAYS HOUTHI MISSILE INTERCEPTED', deck: 'Coalition says a cruise missile aimed at Riyadh was shot down; Sanaa reports 15 hurt.', src: 'ANADOLU - ARAB NEWS' },
   { n: '11', kicker: 'CANARY ISLANDS - MIGRATION', conf: 'OFFICIAL', head: '14 DEAD ON MIGRANT BOAT OFF SPAIN', deck: 'Bodies found on a boat off the Canaries on the eve of a snap general election.', src: 'REUTERS' },
   { n: '12', kicker: 'SAN FRANCISCO - TECH', conf: 'ON RECORD', head: 'OPENAI COUNTER-SUES APPLE', deck: 'ChatGPT-maker alleges Apple stole trade secrets through a former employee.', src: 'BBC' },
@@ -443,7 +443,7 @@ function build(): void {
   drawText(dcX + 8, mapY + 20, 'LEFT OUT, FROM AN EARLIER DAY:', 1, RED);
   para(dcX + 8, mapY + 30, 'GERMANY BUDGET FRI 27 - NZ FINAL COUNT FRI 27 - US BLOCKADE SHIP FRI 27', 1, dcW - 16, 2, INK, 9);
   drawText(dcX + 8, mapY + 50, 'NOT YET HAPPENED:', 1, RED);
-  para(dcX + 8, mapY + 60, 'SPAIN VOTES SUN 29 - TAIWAN RESULTS DUE SAT NIGHT', 1, dcW - 16, 2, INK, 9);
+  para(dcX + 8, mapY + 60, 'SPAIN VOTES SUN 29', 1, dcW - 16, 2, INK, 9);
   // briefs: 4 cols x 6 rows
   const brY = mapY + 100;
   hline(M, brY, CW, INK, 2);
