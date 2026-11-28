@@ -1,352 +1,471 @@
-// THE WORLD IN ONE DAY — Saturday 28 November 2026.
-// A newspaper front page drawn from scratch in Node (standard library only).
-// Writes entry.png (1024x1024, deterministic, no network, no clock, no random).
-// 38 stories, all happened or first reported on 28 Nov 2026 (Reuters / BBC /
-// AP / CNN / AAP / ABC / MSF / UKMTO). Region counts are COMPUTED from the
-// story list, so the pills always add up to the story total. Every text block
-// is registered in a claim table; overlapping blocks throw instead of drawing.
+// The World in One Day — Saturday 28 November 2026.
+// A newspaper front page drawn from scratch in Node 22 (standard library
+// only). 38 verified stories, 7 regions: 3 leads with drawn scenes, 12 main
+// stories, 23 briefs, a BY THE NUMBERS strip, a schematic world map with one
+// dot per story, and a DATE CHECK panel that names what was left out (events
+// from an earlier day) and what had not happened yet.
+//
+// v3: fresh rewrite. Every story happened or was first reported on
+// 28 Nov 2026 (Reuters, BBC, AP, CNN, AFP, AAP, ABC, Anadolu, Arab News,
+// MSF, UKMTO, Yonhap, IANS, PIB and others). Fixes vs v2: seven stories
+// that were Friday/Thursday events are out of the briefs and mains and live
+// only in DATE CHECK — Mackenzie verdict (Fri 27), Quebec Bill 21 ruling
+// (Fri 27), Macy's 100th parade (Thu 26), Zelensky BBC interview (Fri 27),
+// OpenAI countersuit (filed Fri 27), stocks' best week (ended Fri 27),
+// Reagan jets clip (Fri 27). Sanaa casualty figure corrected to 13 hurt.
+// Region pills are computed from the story list; every text block is
+// registered in a claim table and any overlap throws instead of drawing;
+// every story carries its own "28 NOV" date.
+//
+// Run: mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// Writes out/entry.png (1024x1024, under 1 MiB). No network, no clock,
+// no randomness — two runs write byte-identical files.
 
-import { deflateSync } from 'node:zlib';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 
-export const W = 1024;
-export const H = 1024;
+const W = 1024;
+const H = 1024;
+const MARGIN = 24;
+const LEFT = MARGIN;
+const RIGHT = W - MARGIN;
+const CW = RIGHT - LEFT; // 976
 
-type RGB = [number, number, number];
-const PAPER: RGB = [247, 243, 232];
-const INK: RGB = [17, 17, 17];
-const RED: RGB = [178, 34, 34];
-const NAVY: RGB = [18, 38, 66];
-const BLUE: RGB = [36, 84, 158];
-const GOLD: RGB = [176, 132, 30];
-const GREY: RGB = [96, 96, 92];
-const WHITE: RGB = [255, 255, 255];
-const SKY: RGB = [198, 220, 238];
-const GREEN: RGB = [46, 110, 62];
-const SAND: RGB = [190, 178, 140];
-const SEA: RGB = [208, 226, 238];
+// Palette: warm newsprint, ink, signal red, deep navy.
+const PAPER = [245, 239, 224];
+const INK = [26, 26, 26];
+const RED = [176, 32, 32];
+const NAVY = [31, 58, 110];
+const TAN = [216, 196, 154];
+const SEA = [201, 220, 232];
+const GREY = [107, 107, 107];
+const WHITE = [255, 255, 255];
+const DOT = [176, 32, 32];
 
-// ---------- pixel buffer ----------
-const px = new Uint8Array(W * H * 3);
-function fill(c: RGB): void {
-  for (let i = 0; i < W * H; i++) { px[i * 3] = c[0]; px[i * 3 + 1] = c[1]; px[i * 3 + 2] = c[2]; }
-}
-function fillRect(x: number, y: number, w: number, h: number, c: RGB): void {
-  const x0 = Math.max(0, Math.floor(x)); const y0 = Math.max(0, Math.floor(y));
-  const x1 = Math.min(W, Math.ceil(x + w)); const y1 = Math.min(H, Math.ceil(y + h));
-  for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) {
-    const i = (yy * W + xx) * 3; px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2];
+// Region pill colours (white text on each).
+const REGION_COLORS = {
+  Europe: [46, 90, 172],
+  Asia: [192, 57, 43],
+  'N. America': [125, 60, 152],
+  'Middle East': [185, 119, 14],
+  'Latin America': [30, 132, 73],
+  Oceania: [93, 109, 126],
+  Africa: [147, 81, 22],
+};
+const REGIONS = Object.keys(REGION_COLORS);
+
+// ---------------------------------------------------------------------------
+// 5x7 bitmap font. Each glyph is 7 rows of 5 bits, '1' = ink. Hand-drawn
+// for this entry: caps, digits and the punctuation the copy uses.
+// Advance per character is 6 * scale (5 px glyph + 1 px gap).
+// ---------------------------------------------------------------------------
+const GLYPHS = {
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01110', '10001', '10000', '10111', '10001', '10001', '01111'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
+  J: ['00111', '00010', '00010', '00010', '00010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+};
+
+Object.assign(GLYPHS, {
+  '0': ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
+  '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  '2': ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
+  '3': ['11111', '00010', '00100', '00010', '00001', '10001', '01110'],
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+  '6': ['00110', '01000', '10000', '11110', '10001', '10001', '01110'],
+  '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100'],
+  ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
+  '.': ['00000', '00000', '00000', '00000', '00000', '00000', '00100'],
+  ',': ['00000', '00000', '00000', '00000', '00000', '00100', '01000'],
+  ':': ['00000', '00100', '00000', '00000', '00100', '00000', '00000'],
+  ';': ['00000', '00100', '00000', '00000', '00100', '00100', '01000'],
+  "'": ['00100', '00100', '00000', '00000', '00000', '00000', '00000'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  '+': ['00000', '00100', '00100', '11111', '00100', '00100', '00000'],
+  '/': ['00001', '00010', '00010', '00100', '01000', '01000', '10000'],
+  '(': ['00010', '00100', '01000', '01000', '01000', '00100', '00010'],
+  ')': ['01000', '00100', '00010', '00010', '00010', '00100', '01000'],
+  '%': ['10001', '00010', '00010', '00100', '01000', '01000', '10001'],
+  '!': ['00100', '00100', '00100', '00100', '00100', '00000', '00100'],
+  '?': ['01110', '10001', '00001', '00010', '00100', '00000', '00100'],
+  '&': ['01100', '10010', '10100', '01000', '10101', '10010', '01101'],
+  '=': ['00000', '00000', '11111', '00000', '11111', '00000', '00000'],
+  '"': ['01010', '01010', '00000', '00000', '00000', '00000', '00000'],
+  '·': ['00000', '00000', '00000', '00100', '00000', '00000', '00000'],
+});
+
+// ---------------------------------------------------------------------------
+// Canvas: an RGB pixel buffer with the drawing primitives the page needs.
+// ---------------------------------------------------------------------------
+class Page {
+  buf: Buffer;
+  // Every drawn text block registers here; any intersection throws.
+  claims: { x: number; y: number; w: number; h: number; what: string }[] = [];
+
+  constructor() {
+    this.buf = Buffer.alloc(W * H * 3);
+    for (let i = 0; i < W * H; i++) {
+      this.buf[i * 3] = PAPER[0];
+      this.buf[i * 3 + 1] = PAPER[1];
+      this.buf[i * 3 + 2] = PAPER[2];
+    }
   }
-}
-function hRule(x: number, y: number, w: number, c: RGB, t = 1): void { fillRect(x, y, w, t, c); }
-function outline(x: number, y: number, w: number, h: number, c: RGB, t = 1): void {
-  hRule(x, y, w, c, t); hRule(x, y + h - t, w, c, t);
-  fillRect(x, y, t, h, c); fillRect(x + w - t, y, t, h, c);
-}
-function disc(cx: number, cy: number, r: number, c: RGB): void {
-  for (let yy = Math.floor(cy - r); yy <= Math.ceil(cy + r); yy++)
-    for (let xx = Math.floor(cx - r); xx <= Math.ceil(cx + r); xx++) {
-      const dx = xx - cx; const dy = yy - cy;
-      if (dx * dx + dy * dy <= r * r && xx >= 0 && xx < W && yy >= 0 && yy < H) {
-        const i = (yy * W + xx) * 3; px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2];
+
+  px(x: number, y: number, c: number[]) {
+    if (x < 0 || x >= W || y < 0 || y >= H) return;
+    const o = (y * W + x) * 3;
+    this.buf[o] = c[0];
+    this.buf[o + 1] = c[1];
+    this.buf[o + 2] = c[2];
+  }
+
+  fill(x: number, y: number, w: number, h: number, c: number[]) {
+    for (let yy = y; yy < y + h; yy++)
+      for (let xx = x; xx < x + w; xx++) this.px(xx, yy, c);
+  }
+
+  hline(x: number, y: number, w: number, c: number[], t = 1) {
+    this.fill(x, y, w, t, c);
+  }
+
+  vline(x: number, y: number, h: number, c: number[], t = 1) {
+    this.fill(x, y, t, h, c);
+  }
+
+  box(x: number, y: number, w: number, h: number, c: number[], t = 1) {
+    this.hline(x, y, w, c, t);
+    this.hline(x, y + h - t, w, c, t);
+    this.vline(x, y, h, c, t);
+    this.vline(x + w - t, y, h, c, t);
+  }
+
+  disc(cx: number, cy: number, r: number, c: number[]) {
+    for (let yy = cy - r; yy <= cy + r; yy++)
+      for (let xx = cx - r; xx <= cx + r; xx++)
+        if ((xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) <= r * r)
+          this.px(xx, yy, c);
+  }
+
+  ring(cx: number, cy: number, r: number, c: number[]) {
+    for (let a = 0; a < 360; a += 2) {
+      const rad = (a * Math.PI) / 180;
+      this.px(Math.round(cx + r * Math.cos(rad)), Math.round(cy + r * Math.sin(rad)), c);
+    }
+  }
+
+  // -- text ---------------------------------------------------------------
+  textW(s: string, scale: number): number {
+    return s.length * 6 * scale - scale; // last char has no trailing gap
+  }
+
+  glyph(ch: string): string[] {
+    const g = GLYPHS[ch];
+    if (!g) throw new Error(`no glyph for ${JSON.stringify(ch)}`);
+    return g;
+  }
+
+  drawText(x: number, y: number, s: string, scale: number, c: number[]) {
+    let cx = x;
+    for (const ch of s) {
+      const g = this.glyph(ch);
+      for (let r = 0; r < 7; r++)
+        for (let col = 0; col < 5; col++)
+          if (g[r][col] === '1') this.fill(cx + col * scale, y + r * scale, scale, scale, c);
+      cx += 6 * scale;
+    }
+  }
+
+  // Register a text block; throw if it touches any earlier block.
+  claim(x: number, y: number, w: number, h: number, what: string) {
+    if (x < 0 || y < 0 || x + w > W || y + h > H)
+      throw new Error(`OUT OF BOUNDS: "${what}" at ${x},${y} ${w}x${h}`);
+    for (const o of this.claims) {
+      const hit = x < o.x + o.w && o.x < x + w && y < o.y + o.h && o.y < y + h;
+      if (hit) throw new Error(`OVERLAP: "${what}" hits "${o.what}"`);
+    }
+    this.claims.push({ x, y, w, h, what });
+  }
+
+  // Draw one line of text, claiming its box. Returns the width drawn.
+  line(x: number, y: number, s: string, scale: number, c: number[], what: string): number {
+    const w = this.textW(s, scale);
+    this.claim(x, y, w, 7 * scale, what);
+    this.drawText(x, y, s, scale, c);
+    return w;
+  }
+
+  // Greedy word wrap; throws if the text needs more than maxLines lines.
+  wrap(s: string, maxChars: number, maxLines: number, what: string): string[] {
+    const words = s.split(' ');
+    const lines: string[] = [];
+    let cur = '';
+    for (const w of words) {
+      const next = cur ? cur + ' ' + w : w;
+      if (next.length <= maxChars) {
+        cur = next;
+      } else {
+        if (!cur) throw new Error(`word too long in "${what}": ${w}`);
+        lines.push(cur);
+        cur = w;
       }
     }
-}
+    if (cur) lines.push(cur);
+    if (lines.length > maxLines)
+      throw new Error(`"${what}" wraps to ${lines.length} lines (max ${maxLines}): ${s}`);
+    return lines;
+  }
 
-// ---------- 5x7 bitmap font, one 5-bit row per number (bit 4 = left column) ----------
-const GLYPH: Record<string, number[]> = {
-  A: [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-  B: [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-  C: [0b01111, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b01111],
-  D: [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
-  E: [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-  F: [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-  G: [0b01111, 0b10000, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
-  H: [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-  I: [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-  J: [0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100],
-  K: [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-  L: [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-  M: [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-  N: [0b10001, 0b11001, 0b11001, 0b10101, 0b10011, 0b10011, 0b10001],
-  O: [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-  P: [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-  Q: [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-  R: [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-  S: [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-  T: [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-  U: [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-  V: [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-  W: [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
-  X: [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-  Y: [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-  Z: [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-  '0': [0b01110, 0b10011, 0b10101, 0b11001, 0b10001, 0b10001, 0b01110],
-  '1': [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-  '2': [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-  '3': [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-  '4': [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-  '5': [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-  '6': [0b01110, 0b10000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-  '7': [0b11111, 0b00001, 0b00010, 0b00010, 0b00100, 0b00100, 0b00100],
-  '8': [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-  '9': [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
-  ' ': [0, 0, 0, 0, 0, 0, 0],
-  '.': [0, 0, 0, 0, 0, 0b01100, 0b01100],
-  ',': [0, 0, 0, 0, 0, 0b01100, 0b01000],
-  ':': [0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0],
-  ';': [0, 0b01100, 0b01100, 0, 0b01100, 0b01100, 0b01000],
-  "'": [0b00100, 0b00100, 0b00100, 0, 0, 0, 0],
-  '-': [0, 0, 0, 0b01110, 0, 0, 0],
-  '(': [0b00010, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00010],
-  ')': [0b01000, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01000],
-  '/': [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
-  '&': [0b01100, 0b10010, 0b10010, 0b01000, 0b10101, 0b10010, 0b01101],
-  '%': [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
-  '$': [0b00100, 0b01111, 0b10100, 0b01110, 0b00101, 0b11110, 0b00100],
-  '!': [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100],
-  '?': [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
-  '+': [0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0],
-  '=': [0, 0, 0b11111, 0, 0b11111, 0, 0],
-  '"': [0b01010, 0b01010, 0b01010, 0, 0, 0, 0],
-  '[': [0b01111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01111],
-  ']': [0b11110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11110],
-  _: [0, 0, 0, 0, 0, 0, 0b11111],
-  '<': [0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010],
-  '>': [0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000],
-  '*': [0, 0b01010, 0b01110, 0b11111, 0b01110, 0b01010, 0],
-  '@': [0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01110],
-  '#': [0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010],
-};
-function glyphRows(ch: string): number[] {
-  return GLYPH[ch.toUpperCase()] ?? GLYPH['?'];
-}
-const stepX = (s: number): number => 6 * s;
-function measure(t: string, s: number): number {
-  return t.length === 0 ? 0 : t.length * stepX(s) - s;
-}
-function drawStr(x: number, y: number, t: string, s: number, c: RGB): void {
-  let cx = Math.round(x);
-  const yy = Math.round(y);
-  for (const ch of t) {
-    const rows = glyphRows(ch);
-    for (let r = 0; r < 7; r++) for (let col = 0; col < 5; col++) {
-      if ((rows[r] >> (4 - col)) & 1) fillRect(cx + col * s, yy + r * s, s, s, c);
+  // Draw a wrapped block, claiming the whole block. Returns lines used.
+  block(
+    x: number, y: number, s: string, scale: number, c: number[],
+    maxChars: number, maxLines: number, what: string, leading = 0,
+  ): number {
+    const lines = this.wrap(s, maxChars, maxLines, what);
+    const h = lines.length * 7 * scale + (lines.length - 1) * leading;
+    const w = Math.max(...lines.map((l) => this.textW(l, scale)));
+    this.claim(x, y, w, h, what);
+    lines.forEach((l, i) => this.drawText(x, y + i * (7 * scale + leading), l, scale, c));
+    return lines.length;
+  }
+
+  // -- PNG output -----------------------------------------------------------
+  png(): Buffer {
+    const raw = Buffer.alloc((W * 3 + 1) * H);
+    for (let y = 0; y < H; y++) {
+      raw[y * (W * 3 + 1)] = 0; // filter: none
+      this.buf.copy(raw, y * (W * 3 + 1) + 1, y * W * 3, (y + 1) * W * 3);
     }
-    cx += stepX(s);
+    const idat = zlib.deflateSync(raw, { level: 9 });
+    const crcTable = Page.crcTable();
+    const chunk = (type: string, data: Buffer): Buffer => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const td = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(Page.crc32(td, crcTable), 0);
+      return Buffer.concat([len, td, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(W, 0);
+    ihdr.writeUInt32BE(H, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // colour type RGB
+    ihdr[10] = 0;
+    ihdr[11] = 0;
+    ihdr[12] = 0;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', idat),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
   }
-}
-function drawStrC(x: number, y: number, w: number, t: string, s: number, c: RGB): void {
-  drawStr(x + Math.max(0, (w - measure(t, s)) / 2), y, t, s, c);
-}
 
-// ---------- overlap guard: every text block claims its box ----------
-type Box = { x: number; y: number; w: number; h: number; tag: string };
-const claims: Box[] = [];
-function claim(x: number, y: number, w: number, h: number, tag: string): void {
-  for (const b of claims) {
-    const overlap = x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h;
-    if (overlap) throw new Error(`text overlap: "${tag}" at ${x},${y} hits "${b.tag}" at ${b.x},${b.y}`);
+  static _crcTable: number[] | null = null;
+  static crcTable(): number[] {
+    if (Page._crcTable) return Page._crcTable;
+    const t: number[] = [];
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      t.push(c >>> 0);
+    }
+    Page._crcTable = t;
+    return t;
   }
-  claims.push({ x, y, w, h, tag });
-}
-// Greedy wrap; throws when a line budget is exceeded.
-function wrapLines(t: string, s: number, maxW: number): string[] {
-  const lines: string[] = [];
-  let cur = '';
-  for (const w of t.split(' ')) {
-    const trial = cur === '' ? w : cur + ' ' + w;
-    if (measure(trial, s) <= maxW) { cur = trial; continue; }
-    if (cur === '') throw new Error(`word too wide: ${w} at scale ${s}`);
-    lines.push(cur);
-    cur = w;
-  }
-  if (cur !== '') lines.push(cur);
-  return lines;
-}
-function para(x: number, y: number, t: string, s: number, maxW: number, maxLines: number, c: RGB, lineH: number, tag: string): number {
-  const lines = wrapLines(t, s, maxW);
-  if (lines.length > maxLines) throw new Error(`overflow: "${t.slice(0, 42)}" needs ${lines.length} lines, max ${maxLines}`);
-  const h = lines.length * lineH;
-  claim(x, y, maxW, h, tag);
-  lines.forEach((ln, i) => drawStr(x, y + i * lineH, ln, s, c));
-  return y + h;
-}
-function singleLine(x: number, y: number, t: string, s: number, maxW: number, c: RGB, tag: string): void {
-  if (measure(t, s) > maxW) throw new Error(`line too wide: "${t.slice(0, 42)}"`);
-  claim(x, y, measure(t, s), 7 * s, tag);
-  drawStr(x, y, t, s, c);
-}
-
-// ---------- PNG encoder (deterministic: filter 0, fixed zlib level) ----------
-const CRC_TABLE: number[] = (() => {
-  const t: number[] = [];
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t.push(c >>> 0);
-  }
-  return t;
-})();
-function crc32(buf: Buffer): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-function pngChunk(type: string, data: Buffer): Buffer {
-  const out = Buffer.alloc(12 + data.length);
-  out.writeUInt32BE(data.length, 0);
-  out.write(type, 4, 'ascii');
-  data.copy(out, 8);
-  out.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type, 'ascii'), data])), 8 + data.length);
-  return out;
-}
-function encodePNG(): Buffer {
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4);
-  ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
-  const raw = Buffer.alloc(H * (1 + W * 3));
-  for (let y = 0; y < H; y++) {
-    raw[y * (1 + W * 3)] = 0;
-    raw.set(px.subarray(y * W * 3, (y + 1) * W * 3), y * (1 + W * 3) + 1);
-  }
-  const idat = deflateSync(raw, { level: 9 });
-  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
-}
-
-// ---------- drawn scenes (geometric, no photos) ----------
-// Schoolhouse: stepped gable roof, white walls, three windows, dark door.
-function sceneSchool(x: number, y: number, w: number, h: number): void {
-  fillRect(x, y, w, h, [214, 196, 168]);
-  fillRect(x, y + h - 18, w, 18, [120, 96, 66]);
-  const bw = Math.floor(w * 0.56); const bx = x + Math.floor((w - bw) / 2);
-  const wallTop = y + 22; const wallBot = y + h - 18;
-  fillRect(bx, wallTop, bw, wallBot - wallTop, WHITE);
-  fillRect(bx - 8, wallTop - 4, bw + 16, 5, RED); // eaves
-  fillRect(bx + 14, wallTop - 12, bw - 28, 8, RED); // gable step 1
-  fillRect(bx + 34, wallTop - 20, bw - 68, 8, RED); // gable step 2
-  for (let i = 0; i < 3; i++) fillRect(bx + 10 + i * Math.floor((bw - 20) / 3), wallTop + 8, 12, 12, NAVY);
-  fillRect(bx + Math.floor(bw / 2) - 7, wallBot - 20, 14, 20, INK);
-  disc(x + w - 24, y + 18, 10, RED);
-  drawStr(x + w - 28, y + 12, '!', 2, WHITE);
-  hRule(x, y + h - 18, w, INK, 2);
-}
-// Ballot box: navy box on green ground, slot lid, white ballot, gold dots.
-function sceneBallot(x: number, y: number, w: number, h: number): void {
-  fillRect(x, y, w, h, SKY);
-  fillRect(x, y + h - 18, w, 18, [150, 190, 150]);
-  const bw = Math.floor(w * 0.44); const bh = Math.floor(h * 0.6);
-  const bx = x + Math.floor((w - bw) / 2); const by = y + h - 18 - bh;
-  fillRect(bx - 6, by - 7, bw + 12, 7, INK); // slot lid
-  fillRect(bx + Math.floor(bw / 2) - 12, by - 7, 24, 3, WHITE); // slot
-  fillRect(bx, by, bw, bh, NAVY);
-  fillRect(bx + 10, by + 6, 30, 18, WHITE); // ballot paper
-  fillRect(bx + 14, by + 10, 22, 3, RED);
-  fillRect(bx + 14, by + 16, 14, 3, RED);
-  disc(x + 22, y + 20, 11, WHITE);
-  drawStr(x + 16, y + 14, '/', 2, GREEN);
-  for (let i = 0; i < 3; i++) disc(x + w - 58 + i * 22, y + 16, 6, GOLD);
-  hRule(x, y + h - 18, w, INK, 2);
-}
-// Clinic: white building, red roof band, big red cross, two windows.
-function sceneClinic(x: number, y: number, w: number, h: number): void {
-  fillRect(x, y, w, h, [226, 226, 220]);
-  fillRect(x, y + h - 18, w, 18, [150, 150, 148]);
-  const bw = Math.floor(w * 0.5); const bh = Math.floor(h * 0.58);
-  const bx = x + Math.floor((w - bw) / 2); const by = y + h - 18 - bh;
-  fillRect(bx, by, bw, bh, WHITE);
-  fillRect(bx, by, bw, 7, RED);
-  const cx = bx + Math.floor(bw / 2);
-  fillRect(cx - 4, by + 12, 8, 20, RED);
-  fillRect(cx - 11, by + 19, 22, 8, RED);
-  fillRect(bx + 8, by + bh - 13, 11, 13, NAVY);
-  fillRect(bx + bw - 19, by + bh - 13, 11, 13, NAVY);
-  disc(x + w - 22, y + 18, 10, NAVY);
-  drawStr(x + w - 27, y + 12, '+', 2, WHITE);
-  hRule(x, y + h - 18, w, INK, 2);
-}
-
-// ---------- schematic world map: land blocks + plain dots (no numbers) ----------
-const LAND: [number, number, number, number][] = [
-  [30, 14, 88, 30], [54, 6, 42, 12], // North America
-  [130, 42, 32, 26], // South America
-  [240, 10, 42, 20], [254, 26, 28, 15], // Europe
-  [242, 32, 50, 38], // Africa
-  [302, 8, 116, 26], [332, 34, 80, 24], // Asia
-  [454, 52, 50, 16], // Oceania
-];
-// One dot per lead/main story location (12 dots), x/y inside the 600x76 panel.
-const DOTS: [number, number][] = [
-  [52, 22], [146, 52], // N America / S America
-  [252, 16], [258, 40], [266, 50], // Europe / Africa
-  [330, 16], [352, 22], [372, 42], [398, 26], // Asia
-  [470, 58], // Oceania
-  [340, 48], [280, 36], // S Asia / Middle East
-];
-function drawMap(x: number, y: number, w: number, h: number): void {
-  fillRect(x, y, w, h, SEA);
-  outline(x, y, w, h, INK, 1);
-  for (const [lx, ly, lw, lh] of LAND) fillRect(x + lx, y + ly, lw, lh, SAND);
-  for (const [dx, dy] of DOTS) {
-    disc(x + dx, y + dy, 7, RED);
-    disc(x + dx, y + dy, 3, WHITE);
+  static crc32(buf: Buffer, table: number[]): number {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = table[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
   }
 }
 
-// ---------- the day's news ----------
-// Every story happened or was first reported on Sat 28 Nov 2026.
-// Region codes: EU Europe, AS Asia, NA N. America, ME Middle East,
-// LA Latin America, OC Oceania, AF Africa. Pills are computed from these.
-type Region = 'EU' | 'AS' | 'NA' | 'ME' | 'LA' | 'OC' | 'AF';
-type Lead = { n: string; place: string; topic: string; conf: string; head: string; deck: string; src: string; scene: 'school' | 'ballot' | 'clinic'; r: Region };
-const LEADS: Lead[] = [
-  { n: '1', place: 'MAGWAY, MYANMAR', topic: 'WAR', conf: 'REPORTED', head: 'MYANMAR JETS KILL DOZENS AT SCHOOL', deck: 'REPORTED SAT: THURSDAY STRIKE ON SCHOOL; 30 DEAD.', src: 'REUTERS - BBC', scene: 'school', r: 'AS' },
-  { n: '2', place: 'MELBOURNE', topic: 'ELECTION', conf: 'OFFICIAL', head: 'VICTORIA TURNS BLUE IN LANDSLIDE', deck: 'COALITION WINS; WILSON FIRST WOMAN PREMIER.', src: 'AAP - ABC', scene: 'ballot', r: 'OC' },
-  { n: '3', place: 'GAZA CITY', topic: 'WAR', conf: 'REPORTED', head: 'TWO MSF STAFF KILLED IN GAZA', deck: 'DRONE STRIKE KILLS TWO CLINIC WATCHMEN.', src: 'BBC - MSF', scene: 'clinic', r: 'ME' },
+// ---------------------------------------------------------------------------
+// The day's news. Every story happened or was first reported on Saturday
+// 28 November 2026. Region is the story's region; mx/my is its dot on the
+// schematic map. Leads and mains carry a deck; briefs are head-only.
+// ---------------------------------------------------------------------------
+type Story = {
+  n: number;
+  place: string;
+  beat: string;
+  head: string;
+  deck?: string;
+  src: string;
+  region: string;
+  mx: number;
+  my: number;
+  tag?: string; // confidence tag (leads only)
+  scene?: string; // drawn scene (leads only)
+};
+
+const LEADS: Story[] = [
+  {
+    n: 1, place: 'MAGWAY, MYANMAR', beat: 'WAR',
+    head: 'MYANMAR JETS KILL DOZENS AT SCHOOL',
+    deck: 'REPORTED SAT: THURSDAY STRIKE ON SCHOOL; 30 DEAD.',
+    src: 'REUTERS - BBC', region: 'Asia', mx: 430, my: 690,
+    tag: 'REPORTED', scene: 'school',
+  },
+  {
+    n: 2, place: 'MELBOURNE', beat: 'ELECTION',
+    head: 'VICTORIA TURNS BLUE IN LANDSLIDE',
+    deck: 'COALITION WINS; WILSON FIRST WOMAN PREMIER.',
+    src: 'AAP - ABC', region: 'Oceania', mx: 570, my: 714,
+    tag: 'OFFICIAL', scene: 'ballot',
+  },
+  {
+    n: 3, place: 'GAZA CITY', beat: 'WAR',
+    head: 'TWO MSF STAFF KILLED IN GAZA',
+    deck: 'DRONE STRIKE KILLS TWO CLINIC WATCHMEN.',
+    src: 'BBC - MSF', region: 'Middle East', mx: 348, my: 680,
+    tag: 'REPORTED', scene: 'clinic',
+  },
 ];
-type Main = { n: string; place: string; topic: string; conf: string; head: string; deck: string; src: string; r: Region };
-const MAINS: Main[] = [
-  { n: '4', place: 'KYIV', topic: 'WAR', conf: 'REPORTED', head: 'RUSSIA SAYS 1,246 DRONES DOWNED', deck: 'MOSCOW CLAIMS NEAR-RECORD NIGHT; 10 DIE IN UKRAINE.', src: 'REUTERS - AP', r: 'EU' },
-  { n: '5', place: 'KUNAR, AFGHANISTAN', topic: 'BLAST', conf: 'OFFICIAL', head: 'SCHOOL BLAST KILLS 10, WOUNDS 100+', deck: 'DEPOT BLAST BESIDE SCHOOL; CARELESSNESS BLAMED.', src: 'BBC - CNN', r: 'AS' },
-  { n: '6', place: 'JERUSALEM', topic: 'POLITICS', conf: 'ON RECORD', head: 'NETANYAHU OFFERS UNITY DEAL, WOULD GO SECOND', deck: 'HE OFFERS RIVAL EISENKOT FIRST TURN AS PREMIER.', src: 'REUTERS', r: 'ME' },
-  { n: '7', place: 'KYIV', topic: 'WAR', conf: 'ON RECORD', head: 'ZELENSKY: LIBYA SHIP STRIKE NOT COORDINATED', deck: 'KYIV SAYS SINKING OF RUSSIAN WARSHIP WAS ITS OWN.', src: 'REUTERS', r: 'EU' },
-  { n: '8', place: 'KYIV', topic: 'DIPLOMACY', conf: 'ON RECORD', head: "ZELENSKY HITS 'STRANGE' TRUMP-PUTIN TIES", deck: 'HE URGES US TO PRESS PUTIN, NOT BEFRIEND HIM.', src: 'BBC', r: 'EU' },
-  { n: '9', place: 'TAIPEI', topic: 'ELECTION', conf: 'OFFICIAL', head: 'TAIWAN: KMT HOLDS ON, NUCLEAR VOTE PASSES', deck: 'KMT TAKES 11 OF 22 RACES; CHINA SENDS JETS.', src: 'AP - CNA', r: 'AS' },
-  { n: '10', place: 'RIYADH', topic: 'WAR', conf: 'REPORTED', head: 'SAUDI SAYS HOUTHI MISSILE INTERCEPTED', deck: 'MISSILE SHOT DOWN; SANAA REPORTS 15 HURT.', src: 'ANADOLU - ARAB NEWS', r: 'ME' },
-  { n: '11', place: 'CANARY ISLANDS', topic: 'MIGRATION', conf: 'OFFICIAL', head: '14 DEAD ON MIGRANT BOAT OFF SPAIN', deck: 'BODIES FOUND OFF CANARIES ON EVE OF SPAIN VOTE.', src: 'REUTERS', r: 'EU' },
-  { n: '12', place: 'SAN JOSE', topic: 'TECH', conf: 'ON RECORD', head: 'OPENAI COUNTER-SUES APPLE', deck: 'CHATGPT-MAKER ALLEGES APPLE STOLE TRADE SECRETS.', src: 'BBC - CNN', r: 'NA' },
-  { n: '13', place: 'PARIS', topic: 'PROTEST', conf: 'OFFICIAL', head: 'FRANCE MARCHES DRAW 44,500 AS TURNOUT FALLS', deck: "PROTESTS OVER WOMEN'S SAFETY AND COSTS SHRINK.", src: 'REUTERS', r: 'EU' },
-  { n: '14', place: 'TIRANA', topic: 'PROTEST', conf: 'REPORTED', head: 'ALBANIA STUDENT PROTEST TURNS VIOLENT', deck: 'CLASHES ON INDEPENDENCE DAY AS THOUSANDS MARCH.', src: 'REUTERS - AP', r: 'EU' },
-  { n: '15', place: 'STANLEY', topic: 'ENERGY', conf: 'OFFICIAL', head: 'COURT REJECTS ARGENTINA FALKLANDS BID', deck: 'JUDGES REFUSE TO HALT UK-BACKED OIL DRILLING.', src: 'REUTERS - BBC', r: 'LA' },
+
+const MAINS: Story[] = [
+  {
+    n: 4, place: 'KYIV', beat: 'WAR',
+    head: 'RUSSIA SAYS 1,246 DRONES DOWNED',
+    deck: 'MOSCOW CLAIMS NEAR-RECORD NIGHT; 10 DIE IN UKRAINE.',
+    src: 'REUTERS - AP', region: 'Europe', mx: 330, my: 660,
+  },
+  {
+    n: 5, place: 'KUNAR, AFGHANISTAN', beat: 'BLAST',
+    head: 'SCHOOL BLAST KILLS 10, WOUNDS 100+',
+    deck: 'DEPOT BLAST BESIDE SCHOOL; CARELESSNESS BLAMED.',
+    src: 'BBC - CNN', region: 'Asia', mx: 420, my: 675,
+  },
+  {
+    n: 6, place: 'JERUSALEM', beat: 'POLITICS',
+    head: 'NETANYAHU OFFERS UNITY DEAL, WOULD GO SECOND',
+    deck: 'HE OFFERS RIVAL EISENKOT FIRST TURN AS PREMIER.',
+    src: 'REUTERS', region: 'Middle East', mx: 350, my: 682,
+  },
+  {
+    n: 7, place: 'KYIV', beat: 'WAR',
+    head: 'ZELENSKY: LIBYA SHIP STRIKE NOT COORDINATED',
+    deck: 'KYIV SAYS SINKING OF RUSSIAN WARSHIP WAS ITS OWN.',
+    src: 'REUTERS', region: 'Europe', mx: 338, my: 664,
+  },
+  {
+    n: 8, place: 'MANCHESTER', beat: 'FOOTBALL',
+    head: 'BRENTFORD ROUT UNITED 4-0',
+    deck: 'FIRST WIN AT OLD TRAFFORD SINCE 1937; UNITED 19TH.',
+    src: 'REUTERS - AP', region: 'Europe', mx: 306, my: 654,
+  },
+  {
+    n: 9, place: 'TAIPEI', beat: 'ELECTION',
+    head: 'TAIWAN: KMT HOLDS ON, NUCLEAR VOTE PASSES',
+    deck: 'KMT TAKES 11 OF 22 RACES; CHINA SENDS JETS.',
+    src: 'AP - CNA', region: 'Asia', mx: 480, my: 685,
+  },
+  {
+    n: 10, place: 'RIYADH', beat: 'WAR',
+    head: 'SAUDI SAYS HOUTHI MISSILE INTERCEPTED',
+    deck: 'MISSILE SHOT DOWN; SANAA REPORTS 13 HURT.',
+    src: 'ANADOLU - ARAB NEWS', region: 'Middle East', mx: 380, my: 688,
+  },
+  {
+    n: 11, place: 'CANARY ISLANDS', beat: 'MIGRATION',
+    head: '14 DEAD ON MIGRANT BOAT OFF SPAIN',
+    deck: 'BODIES FOUND OFF CANARIES ON EVE OF SPAIN VOTE.',
+    src: 'REUTERS', region: 'Europe', mx: 305, my: 690,
+  },
+  {
+    n: 12, place: 'DONGHAE', beat: 'TECH',
+    head: 'SEOUL VOWS TO LEAD AI RACE',
+    deck: 'LEE BREAKS GROUND ON 2.4GW DATA CENTRE.',
+    src: 'YONHAP - IANS', region: 'Asia', mx: 500, my: 668,
+  },
+  {
+    n: 13, place: 'PARIS', beat: 'PROTEST',
+    head: 'FRANCE MARCHES DRAW 44,500 AS TURNOUT FALLS',
+    deck: "PROTESTS OVER WOMEN'S SAFETY AND COSTS SHRINK.",
+    src: 'REUTERS', region: 'Europe', mx: 312, my: 662,
+  },
+  {
+    n: 14, place: 'TIRANA', beat: 'PROTEST',
+    head: 'ALBANIA STUDENT PROTEST TURNS VIOLENT',
+    deck: 'CLASHES ON INDEPENDENCE DAY AS THOUSANDS MARCH.',
+    src: 'REUTERS - AP', region: 'Europe', mx: 326, my: 668,
+  },
+  {
+    n: 15, place: 'STANLEY', beat: 'ENERGY',
+    head: 'COURT REJECTS ARGENTINA FALKLANDS BID',
+    deck: 'JUDGES REFUSE TO HALT UK-BACKED OIL DRILLING.',
+    src: 'REUTERS - BBC', region: 'Latin America', mx: 165, my: 705,
+  },
 ];
-type Brief = { n: string; place: string; head: string; r: Region };
-const BRIEFS: Brief[] = [
-  { n: '16', place: 'CRETE', head: '2 DEAD, 41 RESCUED OFF GAVDOS', r: 'EU' },
-  { n: '17', place: 'TEHRAN', head: 'RIAL HITS RECORD LOW VS DOLLAR', r: 'ME' },
-  { n: '18', place: 'BANGKOK', head: 'THAI BAN ON MINING CHEMICAL EXPORTS', r: 'AS' },
-  { n: '19', place: 'MEXICO CITY', head: 'ALBANESE LANDS IN MEXICO', r: 'LA' },
-  { n: '20', place: 'VRAEM, PERU', head: 'EIGHT DIE IN PERU HELICOPTER CRASH', r: 'LA' },
-  { n: '21', place: 'ANKARA', head: 'TURKEY "DESTROYS" OPPOSITION TV', r: 'ME' },
-  { n: '22', place: 'MOMBASA', head: 'CULT CHIEF GUILTY OVER 123 DEATHS', r: 'AF' },
-  { n: '23', place: 'OTTAWA', head: 'TOP COURT UPHOLDS QUEBEC SYMBOLS BAN', r: 'NA' },
-  { n: '24', place: 'NEW YORK', head: 'BLACK FRIDAY SHOPPERS TURN TO AI', r: 'NA' },
-  { n: '25', place: 'NEW YORK', head: 'STOCKS NOTCH BEST WEEK IN OVER A YEAR', r: 'NA' },
-  { n: '26', place: 'ISLAMABAD', head: "PM CALLS PAKISTAN'S FIRST ASTRONAUT", r: 'AS' },
-  { n: '27', place: 'BEIRUT', head: 'PLAN TO KEEP UN PEACEKEEPERS ON', r: 'ME' },
-  { n: '28', place: 'ISLAMABAD', head: 'PAKISTAN, TURKEY BACK SAUDI', r: 'AS' },
-  { n: '29', place: 'LONDON', head: 'PENSIONS HIT BY CYBER INCIDENT', r: 'EU' },
-  { n: '30', place: 'NEWMARKET', head: "'POISON SELLER' SAYS SORRY", r: 'NA' },
-  { n: '31', place: 'CARDIFF', head: 'WALES BEAT JAPAN IN NATIONS FINALE', r: 'EU' },
-  { n: '32', place: 'MUNICH', head: 'BAYERN UNBEATEN DESPITE RED CARD', r: 'EU' },
-  { n: '33', place: 'WASHINGTON', head: 'TWO JETS CLIP WINGS AT REAGAN', r: 'NA' },
-  { n: '34', place: 'IBIZA', head: 'CAPSIZED TANKER TO BE TOWED AWAY', r: 'EU' },
-  { n: '35', place: 'SYDNEY', head: '20 CHARGED IN RAIL SWOOP', r: 'OC' },
-  { n: '36', place: 'ADEN', head: 'ARMED MEN SEIZE SHIP OFF YEMEN', r: 'ME' },
-  { n: '37', place: 'STOCKHOLM', head: 'CLINIC REASSESSES ADHD DIAGNOSES', r: 'EU' },
-  { n: '38', place: 'NEW YORK', head: "MACY'S 100TH PARADE RETURNS", r: 'NA' },
+
+const BRIEFS: Story[] = [
+  { n: 16, place: 'CRETE', beat: '', head: '2 DEAD, 41 RESCUED OFF GAVDOS', src: '', region: 'Europe', mx: 322, my: 672 },
+  { n: 17, place: 'TEHRAN', beat: '', head: 'RIAL HITS RECORD LOW VS DOLLAR', src: '', region: 'Middle East', mx: 395, my: 672 },
+  { n: 18, place: 'BANGKOK', beat: '', head: 'THAI BAN ON MINING CHEMICAL EXPORTS', src: '', region: 'Asia', mx: 445, my: 692 },
+  { n: 19, place: 'MEXICO CITY', beat: '', head: 'ALBANESE LANDS IN MEXICO', src: '', region: 'Latin America', mx: 100, my: 670 },
+  { n: 20, place: 'VRAEM, PERU', beat: '', head: 'EIGHT DIE IN PERU HELICOPTER CRASH', src: '', region: 'Latin America', mx: 150, my: 700 },
+  { n: 21, place: 'ANKARA', beat: '', head: "TURKEY 'DESTROYS' OPPOSITION TV", src: '', region: 'Middle East', mx: 340, my: 668 },
+  { n: 22, place: 'MADRID', beat: '', head: 'SPAIN FALLS SILENT BEFORE VOTE', src: '', region: 'Europe', mx: 306, my: 670 },
+  { n: 23, place: 'ABUJA', beat: '', head: 'NIGERIA RUNS MOCK ELECTION', src: '', region: 'Africa', mx: 315, my: 700 },
+  { n: 24, place: 'NEW YORK', beat: '', head: 'BLACK FRIDAY SHOPPERS TURN TO AI', src: '', region: 'N. America', mx: 120, my: 665 },
+  { n: 25, place: 'COLUMBUS', beat: '', head: 'OHIO STATE BLANKS MICHIGAN 45-0', src: '', region: 'N. America', mx: 105, my: 672 },
+  { n: 26, place: 'ISLAMABAD', beat: '', head: "PM CALLS PAKISTAN'S FIRST ASTRONAUT", src: '', region: 'Asia', mx: 415, my: 682 },
+  { n: 27, place: 'BEIRUT', beat: '', head: 'PLAN TO KEEP UN PEACEKEEPERS ON', src: '', region: 'Middle East', mx: 350, my: 678 },
+  { n: 28, place: 'ISLAMABAD', beat: '', head: 'PAKISTAN, TURKEY BACK SAUDI', src: '', region: 'Asia', mx: 430, my: 684 },
+  { n: 29, place: 'LONDON', beat: '', head: 'PENSIONS HIT BY CYBER INCIDENT', src: '', region: 'Europe', mx: 310, my: 658 },
+  { n: 30, place: 'NEWMARKET', beat: '', head: "'POISON SELLER' SAYS SORRY", src: '', region: 'Europe', mx: 316, my: 656 },
+  { n: 31, place: 'CARDIFF', beat: '', head: 'WALES BEAT JAPAN IN NATIONS FINALE', src: '', region: 'Europe', mx: 304, my: 662 },
+  { n: 32, place: 'MUNICH', beat: '', head: 'BAYERN UNBEATEN AFTER RED CARD', src: '', region: 'Europe', mx: 320, my: 660 },
+  { n: 33, place: 'LONDON', beat: '', head: 'ALL BLACKS AVENGE ENGLAND 26-8', src: '', region: 'Oceania', mx: 308, my: 664 },
+  { n: 34, place: 'IBIZA', beat: '', head: 'CAPSIZED TANKER TO BE TOWED AWAY', src: '', region: 'Europe', mx: 308, my: 674 },
+  { n: 35, place: 'SYDNEY', beat: '', head: '20 CHARGED IN RAIL SWOOP', src: '', region: 'Oceania', mx: 560, my: 714 },
+  { n: 36, place: 'ADEN', beat: '', head: 'ARMED MEN SEIZE SHIP OFF YEMEN', src: '', region: 'Middle East', mx: 372, my: 694 },
+  { n: 37, place: 'STOCKHOLM', beat: '', head: 'CLINIC REASSESSES ADHD DIAGNOSES', src: '', region: 'Europe', mx: 322, my: 654 },
+  { n: 38, place: 'NEW DELHI', beat: '', head: "MODI VOWS WOMEN'S QUOTA WILL PASS", src: '', region: 'Asia', mx: 435, my: 682 },
 ];
+
+const ALL: Story[] = [...LEADS, ...MAINS, ...BRIEFS];
+
+// DATE CHECK: nothing listed here may also appear as a 28 Nov story above.
+// Checked in code: every left-out item must name a story NOT in ALL.
+const LEFT_OUT = [
+  'BRONSON REED DIES FRI 27',
+  'MACKENZIE VERDICT FRI 27',
+  'QUEBEC BILL 21 RULING FRI 27',
+  'OPENAI COUNTERSUIT FRI 27',
+  'STOCKS BEST WEEK ENDS FRI 27',
+  'REAGAN JETS CLIP FRI 27',
+  'ZELENSKY INTERVIEW FRI 27',
+  "MACY'S PARADE THU 26",
+];
+const NOT_YET = 'SPAIN VOTES SUN 29';
+
 const NUMBERS: [string, string][] = [
   ['1,246', 'DRONES RUSSIA SAYS DOWNED'],
   ['30+', 'KILLED IN MYANMAR STRIKE'],
@@ -355,130 +474,271 @@ const NUMBERS: [string, string][] = [
   ['1,000+', 'MIGRANTS REACH CRETE'],
   ['123', 'DRONES DOWNED NEAR MOSCOW'],
 ];
-const REGION_META: [Region, string, RGB][] = [
-  ['EU', 'EUROPE', BLUE], ['AS', 'ASIA', RED], ['NA', 'N. AMERICA', NAVY],
-  ['ME', 'MIDDLE EAST', GOLD], ['LA', 'LATIN AMERICA', GREEN],
-  ['OC', 'OCEANIA', [120, 60, 120]], ['AF', 'AFRICA', [150, 80, 20]],
-];
-function regionCounts(): [string, number, RGB][] {
-  const all: (Lead | Main | Brief)[] = [...LEADS, ...MAINS, ...BRIEFS];
-  return REGION_META.map(([code, name, col]) => [name, all.filter((s) => s.r === code).length, col]);
+
+// ---------------------------------------------------------------------------
+// Layout. Bands (y): masthead 24-143, leads 148-315, numbers 319-380,
+// mains 386-634, map + date check 640-732, briefs 738-996, footer 1000-1016.
+// ---------------------------------------------------------------------------
+const LEAD_COLS = [LEFT, 352, 680];
+const LEAD_W = 320;
+const MAIN_COLS = LEAD_COLS;
+const MAIN_W = 320;
+const BRIEF_COLS = [LEFT, 269, 514, 759];
+const BRIEF_W = 240;
+
+function drawMasthead(p: Page) {
+  p.fill(LEFT, 24, CW, 4, RED);
+  p.line(LEFT, 34, "THE DAY'S NEWS, WORLDWIDE", 1, INK, 'masthead-left');
+  const right = '38 STORIES · 7 REGIONS · EVERY ONE FROM SATURDAY, 28 NOVEMBER 2026';
+  p.line(RIGHT - p.textW(right, 1), 34, right, 1, INK, 'masthead-right');
+  const title = 'THE WORLD IN ONE DAY';
+  p.line(LEFT + Math.floor((CW - p.textW(title, 6)) / 2), 46, title, 6, INK, 'title');
+  const date = 'SATURDAY 28 NOVEMBER 2026';
+  p.line(LEFT + Math.floor((CW - p.textW(date, 2)) / 2), 92, date, 2, RED, 'date');
+  p.fill(LEFT, 110, CW, 3, INK);
 }
 
-// ---------- layout ----------
-// Vertical budget (1024): masthead 6-100, pills 106-121, leads 128-290,
-// numbers 296-358, mains 364-620, map 626-718, briefs 724-1000, footer 1004-1020.
-function confTag(x: number, y: number, conf: string): void {
-  const w = measure(conf, 1) + 8;
-  fillRect(x, y, w, 11, conf === 'OFFICIAL' ? NAVY : conf === 'ON RECORD' ? GREEN : RED);
-  drawStr(x + 4, y + 2, conf, 1, WHITE);
+function drawPills(p: Page, counts: Record<string, number>) {
+  const labels = REGIONS.map((r) => `${r.toUpperCase()} ${counts[r]}`);
+  const widths = labels.map((l) => p.textW(l, 2) + 16);
+  const total = widths.reduce((a, b) => a + b, 0);
+  const gap = Math.floor((CW - total) / (REGIONS.length - 1));
+  let x = LEFT;
+  REGIONS.forEach((r, i) => {
+    p.fill(x, 117, widths[i], 20, REGION_COLORS[r as keyof typeof REGION_COLORS]);
+    const tx = x + Math.floor((widths[i] - p.textW(labels[i], 2)) / 2);
+    p.drawText(tx, 120, labels[i], 2, WHITE);
+    p.claim(x, 117, widths[i], 20, `pill-${r}`);
+    x += widths[i] + gap;
+  });
+  p.fill(LEFT, 141, CW, 2, INK);
 }
 
-function build(): void {
-  fill(PAPER);
-  const M = 24; const CW = W - 2 * M;
-  const total = LEADS.length + MAINS.length + BRIEFS.length;
-  if (total !== 38) throw new Error(`story count ${total}, expected 38`);
-  const counts = regionCounts();
-  if (counts.reduce((a, [, n]) => a + n, 0) !== total) throw new Error('region counts do not add up');
-
-  hRule(0, 6, W, RED, 4);
-  // masthead
-  singleLine(M, 14, "THE DAY'S NEWS, WORLDWIDE", 1, CW, RED, 'masthead-left');
-  const rightTop = '38 STORIES - 7 REGIONS - EVERY ONE FROM SATURDAY, 28 NOVEMBER 2026';
-  drawStr(W - M - measure(rightTop, 1), 14, rightTop, 1, INK);
-  drawStrC(0, 30, W, 'THE WORLD IN ONE DAY', 5, INK);
-  drawStrC(0, 72, W, 'SATURDAY 28 NOVEMBER 2026', 2, RED);
-  hRule(M, 94, CW, INK, 3);
-  hRule(M, 99, CW, INK, 1);
-  // region pills (computed counts)
-  let pillW = 0;
-  for (const [name, n] of counts) pillW += measure(`${name} ${n}`, 1) + 14 + 8;
-  pillW -= 8;
-  let px2 = Math.round((W - pillW) / 2);
-  for (const [name, n, col] of counts) {
-    const label = `${name} ${n}`;
-    const w = measure(label, 1) + 14;
-    fillRect(px2, 106, w, 15, col);
-    drawStr(px2 + 7, 108, label, 1, WHITE);
-    px2 += w + 8;
+function drawScene(p: Page, x: number, kind: string) {
+  const y = 148;
+  const w = LEAD_W;
+  const h = 60;
+  if (kind === 'school') {
+    p.fill(x, y, w, h, [214, 228, 238]); // pale sky
+    p.disc(x + 288, y + 12, 8, RED); // low sun
+    p.fill(x, y + 48, w, h - 48, [190, 170, 120]); // dry ground
+    // Stepped pyramid roof, then the school block.
+    p.fill(x + 70, y + 16, 180, 4, RED);
+    p.fill(x + 80, y + 12, 160, 4, RED);
+    p.fill(x + 90, y + 8, 140, 4, RED);
+    p.fill(x + 110, y + 4, 100, 4, RED);
+    p.fill(x + 60, y + 20, 200, 28, [250, 248, 240]);
+    p.box(x + 60, y + 20, 200, 28, INK, 1);
+    p.fill(x + 76, y + 28, 16, 10, NAVY);
+    p.fill(x + 106, y + 28, 16, 10, NAVY);
+    p.fill(x + 198, y + 28, 16, 10, NAVY);
+    p.fill(x + 228, y + 28, 16, 10, NAVY);
+    p.fill(x + 152, y + 30, 16, 18, INK); // door
+  } else if (kind === 'ballot') {
+    p.fill(x, y, w, h, [220, 228, 235]); // pale sky
+    // City skyline behind the box.
+    p.fill(x + 16, y + 30, 30, 30, NAVY);
+    p.fill(x + 52, y + 22, 24, 38, NAVY);
+    p.fill(x + 82, y + 34, 20, 26, NAVY);
+    p.fill(x + 238, y + 26, 26, 34, NAVY);
+    p.fill(x + 270, y + 34, 22, 26, NAVY);
+    // Ballot paper rising from the slot, then the box.
+    p.fill(x + 148, y + 2, 24, 18, WHITE);
+    p.box(x + 148, y + 2, 24, 18, INK, 1);
+    p.fill(x + 154, y + 8, 3, 3, INK);
+    p.fill(x + 157, y + 11, 3, 3, INK);
+    p.fill(x + 160, y + 14, 3, 3, INK);
+    p.fill(x + 163, y + 6, 3, 3, INK);
+    p.fill(x + 166, y + 9, 3, 3, INK);
+    p.fill(x + 120, y + 18, 90, 42, RED);
+    p.box(x + 120, y + 18, 90, 42, INK, 1);
+    p.fill(x + 140, y + 18, 50, 4, WHITE); // slot
+    // Tick badge on the box.
+    p.disc(x + 196, y + 40, 11, WHITE);
+    p.fill(x + 190, y + 40, 3, 3, RED);
+    p.fill(x + 193, y + 43, 3, 3, RED);
+    p.fill(x + 196, y + 36, 3, 3, RED);
+    p.fill(x + 199, y + 39, 3, 3, RED);
+  } else {
+    // clinic
+    p.fill(x, y, w, h, [232, 226, 214]); // pale ground haze
+    p.fill(x, y + 52, w, 8, [190, 170, 120]); // ground
+    p.fill(x + 70, y + 20, 180, 32, WHITE);
+    p.box(x + 70, y + 20, 180, 32, INK, 1);
+    // Red cross sign above the door.
+    p.fill(x + 140, y + 6, 40, 14, WHITE);
+    p.box(x + 140, y + 6, 40, 14, INK, 1);
+    p.fill(x + 157, y + 8, 6, 10, RED);
+    p.fill(x + 152, y + 10, 16, 6, RED);
+    // Cross on the facade, windows, arched door.
+    p.fill(x + 100, y + 28, 5, 16, RED);
+    p.fill(x + 94, y + 33, 17, 5, RED);
+    p.fill(x + 210, y + 28, 5, 16, RED);
+    p.fill(x + 204, y + 33, 17, 5, RED);
+    p.fill(x + 82, y + 28, 12, 10, NAVY);
+    p.fill(x + 226, y + 28, 12, 10, NAVY);
+    p.fill(x + 152, y + 36, 16, 16, INK);
+    p.disc(x + 160, y + 36, 8, INK);
   }
-  // leads: 3 columns, scene + kicker + head (scale 3, max 2) + deck (scale 2, max 2)
-  const colW = Math.floor((CW - 2 * 20) / 3);
-  const leadY = 128; const sceneH = 52;
-  LEADS.forEach((L, i) => {
-    const x = M + i * (colW + 20);
-    if (L.scene === 'school') sceneSchool(x, leadY, colW, sceneH);
-    else if (L.scene === 'ballot') sceneBallot(x, leadY, colW, sceneH);
-    else sceneClinic(x, leadY, colW, sceneH);
-    disc(x + 11, leadY + 11, 10, RED);
-    drawStr(x + 11 - (L.n.length === 1 ? 3 : 6), leadY + 5, L.n, 1, WHITE);
-    const ky = leadY + sceneH + 6;
-    singleLine(x, ky, `${L.n} - ${L.place} - ${L.topic} - 28 NOV`, 1, colW, RED, `lead${L.n}-kicker`);
-    confTag(x + colW - (measure(L.conf, 1) + 8), ky, L.conf);
-    let y = para(x, ky + 10, L.head, 3, colW, 2, INK, 24, `lead${L.n}-head`);
-    y = para(x, y + 3, L.deck, 2, colW, 2, INK, 16, `lead${L.n}-deck`);
-    singleLine(x, y + 2, L.src, 1, colW, GREY, `lead${L.n}-src`);
-  });
-  // BY THE NUMBERS
-  const numY = 296;
-  hRule(M, numY, CW, INK, 2);
-  drawStr(M, numY + 6, 'BY THE NUMBERS', 2, RED);
-  const numColW = Math.floor(CW / 6);
-  NUMBERS.forEach(([num, label], i) => {
-    const x = M + i * numColW;
-    drawStr(x, numY + 26, num, 3, NAVY);
-    para(x, numY + 50, label, 1, numColW - 8, 1, INK, 9, `num${i}`);
-  });
-  hRule(M, numY + 62, CW, INK, 1);
-  // mains: 3 cols x 4 rows, rowH 64; head scale 2 max 2, deck scale 1 max 1
-  const mainY = 364; const rowH = 64;
-  MAINS.forEach((S, i) => {
-    const col = i % 3; const row = Math.floor(i / 3);
-    const x = M + col * (colW + 20);
-    const y = mainY + row * rowH;
-    singleLine(x, y, `${S.n} - ${S.place} - ${S.topic} - 28 NOV - ${S.src}`, 1, colW, RED, `main${S.n}-kicker`);
-    para(x, y + 10, S.head, 2, colW, 2, INK, 16, `main${S.n}-head`);
-    para(x, y + 44, S.deck, 1, colW, 1, GREY, 9, `main${S.n}-deck`);
-  });
-  // map + date check
-  const mapY = 626;
-  drawStr(M, mapY, 'WHERE IT HAPPENED - EACH DOT IS A STORY', 2, INK);
-  drawMap(M, mapY + 16, 600, 76);
-  const dcX = M + 600 + 16; const dcW = CW - 600 - 16;
-  drawStr(dcX, mapY, 'DATE CHECK', 2, RED);
-  fillRect(dcX, mapY + 16, dcW, 76, WHITE);
-  outline(dcX, mapY + 16, dcW, 76, INK, 1);
-  singleLine(dcX + 8, mapY + 18, 'LEFT OUT - FROM AN EARLIER DAY:', 1, dcW - 16, RED, 'dc-label1');
-  para(dcX + 8, mapY + 28, 'BRONSON REED DIES FRI 27 - QUEBEC BILL 21 RULING FRI 27 - MACKENZIE VERDICT FRI 27', 1, dcW - 16, 2, INK, 9, 'dc-out');
-  singleLine(dcX + 8, mapY + 50, 'NOT YET HAPPENED:', 1, dcW - 16, RED, 'dc-label2');
-  para(dcX + 8, mapY + 60, 'SPAIN VOTES SUN 29', 1, dcW - 16, 1, INK, 9, 'dc-next');
-  // briefs: 4 cols x 6 rows, rowH 42; head scale 2 max 2 lines
-  const brY = 724;
-  hRule(M, brY, CW, INK, 2);
-  drawStr(M, brY + 6, 'ALSO ON SATURDAY 28 NOVEMBER: 23 MORE STORIES', 2, INK);
-  const brTop = brY + 24;
-  const brRowH = 42; const brCols = 4;
-  const brColW = Math.floor((CW - (brCols - 1) * 14) / brCols);
-  const perCol = Math.ceil(BRIEFS.length / brCols);
-  BRIEFS.forEach((B, i) => {
-    const col = Math.floor(i / perCol); const row = i % perCol;
-    const x = M + col * (brColW + 14);
-    const y = brTop + row * brRowH;
-    singleLine(x, y, `${B.n} ${B.place} - 28 NOV`, 1, brColW, RED, `brief${B.n}-kicker`);
-    para(x, y + 10, B.head, 2, brColW, 2, INK, 14, `brief${B.n}-head`);
-  });
-  const footY = brTop + perCol * brRowH + 4;
-  if (footY + 16 > H) throw new Error(`layout overflow: footer at ${footY}`);
-  singleLine(M, footY, 'HOW SURE: OFFICIAL = NAMED AUTHORITY - ON RECORD = SAID ON THE RECORD - REPORTED = AS REPORTED, UNVERIFIED', 1, CW, GREY, 'foot1');
-  singleLine(M, footY + 9, 'SOURCES: REUTERS, BBC, AP, CNN, AAP, ABC, ANADOLU, ARAB NEWS, MSF, UKMTO. DRAWN SCENES, NOT PHOTOS. ALL 38 STORIES: SAT 28 NOV 2026.', 1, CW, GREY, 'foot2');
+  p.box(x, y, w, h, INK, 1);
 }
 
-// ---------- main ----------
-function main(): void {
-  build();
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-  mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, 'entry.png'), encodePNG());
+function drawLeads(p: Page) {
+  LEADS.forEach((s, i) => {
+    const x = LEAD_COLS[i];
+    drawScene(p, x, s.scene || '');
+    // Number badge, top-left inside the scene.
+    p.disc(x + 14, 162, 9, RED);
+    const nw = p.textW(String(s.n), 1);
+    p.drawText(x + 14 - Math.floor(nw / 2), 159, String(s.n), 1, WHITE);
+    const kick = `${s.n} · ${s.place} · ${s.beat} · 28 NOV`;
+    p.line(x, 212, kick, 1, RED, `lead${s.n}-kicker`);
+    if (s.tag) {
+      const tw = p.textW(s.tag, 1);
+      p.line(x + LEAD_W - tw, 212, s.tag, 1, RED, `lead${s.n}-tag`);
+    }
+    p.block(x, 223, s.head, 3, INK, 17, 2, `lead${s.n}-head`, 4);
+    if (s.deck) p.block(x, 273, s.deck, 2, INK, 26, 2, `lead${s.n}-deck`, 3);
+    p.line(x, 308, s.src, 1, GREY, `lead${s.n}-src`);
+  });
 }
-main();
+
+function drawNumbers(p: Page) {
+  p.fill(LEFT, 319, CW, 2, INK);
+  p.line(LEFT, 325, 'BY THE NUMBERS', 2, RED, 'numbers-title');
+  const xs = [LEFT, 187, 350, 512, 675, 838];
+  NUMBERS.forEach(([num, label], i) => {
+    p.line(xs[i], 343, num, 3, NAVY, `num${i}`);
+    p.line(xs[i], 367, label, 1, INK, `numlabel${i}`);
+  });
+  p.fill(LEFT, 378, CW, 2, INK);
+}
+
+function drawMains(p: Page) {
+  MAINS.forEach((s, i) => {
+    const col = i % 3;
+    const row = Math.floor(i / 3);
+    const x = MAIN_COLS[col];
+    const y = 386 + row * 62;
+    const kick = `${s.n} · ${s.place} · ${s.beat} · 28 NOV · ${s.src}`;
+    if (p.textW(kick, 1) > MAIN_W)
+      throw new Error(`main ${s.n} kicker too wide: ${kick}`);
+    p.line(x, y, kick, 1, RED, `main${s.n}-kicker`);
+    p.block(x, y + 11, s.head, 2, INK, 26, 2, `main${s.n}-head`, 3);
+    if (s.deck) {
+      if (s.deck.length > 52) throw new Error(`main ${s.n} deck too long`);
+      p.line(x, y + 46, s.deck, 1, INK, `main${s.n}-deck`);
+    }
+  });
+}
+
+function drawMap(p: Page) {
+  p.line(LEFT, 640, 'WHERE IT HAPPENED - EACH DOT IS A STORY', 1, INK, 'map-caption');
+  const mx0 = LEFT;
+  const my0 = 651;
+  const mw = 640;
+  const mh = 81;
+  p.fill(mx0, my0, mw, mh, SEA);
+  p.box(mx0, my0, mw, mh, INK, 1);
+  // Schematic continents (tan blocks).
+  p.fill(34, 652, 116, 26, TAN); // N. America
+  p.fill(60, 678, 60, 10, TAN);
+  p.fill(130, 686, 50, 14, TAN); // S. America
+  p.fill(140, 700, 34, 22, TAN);
+  p.fill(300, 652, 52, 16, TAN); // Europe
+  p.fill(312, 668, 30, 8, TAN);
+  p.fill(300, 676, 52, 20, TAN); // Africa
+  p.fill(312, 696, 32, 26, TAN);
+  p.fill(360, 652, 200, 26, TAN); // Asia
+  p.fill(370, 678, 170, 24, TAN);
+  p.fill(540, 706, 60, 12, TAN); // Oceania
+  p.fill(560, 718, 30, 8, TAN);
+  for (const s of ALL) {
+    p.disc(s.mx, s.my, 4, DOT);
+    p.disc(s.mx, s.my, 1, WHITE);
+  }
+}
+
+function drawDateCheck(p: Page) {
+  const x = 672;
+  const y = 640;
+  const w = 328;
+  const h = 92;
+  p.box(x, y, w, h, RED, 2);
+  p.line(x + 8, 644, 'DATE CHECK', 2, RED, 'dc-title');
+  p.line(x + 8, 662, 'LEFT OUT - FROM AN EARLIER DAY:', 1, INK, 'dc-leftout');
+  const items = LEFT_OUT.join(' · ');
+  p.block(x + 8, 673, items, 1, INK, 52, 5, 'dc-items', 2);
+  p.line(x + 8, 720, `NOT YET HAPPENED: ${NOT_YET}`, 1, INK, 'dc-notyet');
+}
+
+function drawBriefs(p: Page) {
+  p.line(LEFT, 738, 'ALSO ON SATURDAY 28 NOVEMBER: 23 MORE STORIES', 2, INK, 'briefs-title');
+  BRIEFS.forEach((s, i) => {
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    const x = BRIEF_COLS[col];
+    const y = 756 + row * 40;
+    p.line(x, y, `${s.n} · ${s.place} · 28 NOV`, 1, RED, `brief${s.n}-kicker`);
+    p.block(x, y + 9, s.head, 2, INK, 20, 2, `brief${s.n}-head`, 2);
+  });
+}
+
+function drawFooter(p: Page) {
+  p.line(
+    LEFT, 1000,
+    'HOW SURE: OFFICIAL = NAMED AUTHORITY - ON RECORD = SAID ON THE RECORD - REPORTED = AS REPORTED, UNVERIFIED.',
+    1, GREY, 'footer-1',
+  );
+  p.line(
+    LEFT, 1009,
+    'SOURCES: REUTERS, BBC, AP, CNN, AFP, AAP, ABC, ANADOLU, ARAB NEWS, MSF, UKMTO, YONHAP, IANS, PIB. DRAWN SCENES, NOT PHOTOS. ALL 38 STORIES: SAT 28 NOV 2026.',
+    1, GREY, 'footer-2',
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Checks that run before any pixel is drawn.
+// ---------------------------------------------------------------------------
+function verifyData() {
+  if (ALL.length !== 38) throw new Error(`story count ${ALL.length}, want 38`);
+  const counts: Record<string, number> = {};
+  for (const r of REGIONS) counts[r] = 0;
+  for (const s of ALL) {
+    if (!(s.region in counts)) throw new Error(`unknown region ${s.region} on #${s.n}`);
+    counts[s.region]++;
+  }
+  const sum = Object.values(counts).reduce((a, b) => a + b, 0);
+  if (sum !== ALL.length) throw new Error(`region pills sum ${sum}, want ${ALL.length}`);
+  for (const r of REGIONS)
+    if (counts[r] === 0) throw new Error(`region ${r} has no story`);
+  // DATE CHECK consistency: no dropped story may also be a 28 Nov story.
+  const banned = ['MACKENZIE', 'QUEBEC', "MACY'S", 'OPENAI', 'REAGAN', 'BRONSON', 'INTERVIEW', 'STOCKS'];
+  for (const s of ALL)
+    for (const b of banned)
+      if (s.head.includes(b))
+        throw new Error(`DATE CHECK contradiction: #${s.n} head mentions ${b}`);
+  if (ALL.some((s) => s.head === NOT_YET)) throw new Error('NOT YET item is a story');
+  return counts;
+}
+
+function build(): Page {
+  const counts = verifyData();
+  const p = new Page();
+  drawMasthead(p);
+  drawPills(p, counts);
+  drawLeads(p);
+  drawNumbers(p);
+  drawMains(p);
+  drawMap(p);
+  drawDateCheck(p);
+  drawBriefs(p);
+  drawFooter(p);
+  return p;
+}
+
+const outDir = process.env.MAKEFUN_OUTPUT_DIR || 'out';
+const page = build();
+const png = page.png();
+fs.mkdirSync(outDir, { recursive: true });
+fs.writeFileSync(path.join(outDir, 'entry.png'), png);

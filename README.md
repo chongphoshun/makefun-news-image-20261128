@@ -11,16 +11,21 @@ stories, 23 briefs, a BY THE NUMBERS strip, a schematic world map with a dot
 per story location, and a DATE CHECK strip that names what was left out
 (events from an earlier day) and what had not happened yet.
 
-v2: from-zero rewrite. Region pills are computed from the story list (they
-add up to 38); every text block is registered in a claim table and overlapping
-blocks throw instead of drawing; every story carries its own "28 NOV" date.
-Date fixes vs v1: Bronson Reed (died Fri 27 Nov) removed to DATE CHECK,
-Myanmar strike dated as reported Saturday, drone toll no longer called a
-record, astronaut story reframed as the PM's Saturday call.
+v3: fresh rewrite (new engine, new font, new layout). Region pills are
+computed from the story list (Europe 14, Asia 8, N. America 2, Middle East 7,
+Latin America 3, Oceania 3, Africa 1 = 38); every text block is registered
+in a claim table and overlapping blocks throw instead of drawing; every story
+carries its own "28 NOV" date. Date fixes vs v2: seven stories that were
+Friday/Thursday events are out of the briefs and mains and live only in
+DATE CHECK — Mackenzie verdict, Quebec Bill 21 ruling, Macy's 100th parade,
+Zelensky BBC interview, OpenAI countersuit, stocks' best week, Reagan jets
+clip. Sanaa casualty figure corrected to 13 hurt. A DATE CHECK consistency
+pass throws if any dropped story also appears as a 28 Nov story.
 
 Every story happened or was first reported on 28 Nov 2026 (sources: Reuters,
-BBC, AP, AAP, ABC, Anadolu, Arab News, MSF, UKMTO). Each story carries its
-own confidence tag: OFFICIAL, ON RECORD, or REPORTED.
+BBC, AP, CNN, AFP, AAP, ABC, Anadolu, Arab News, MSF, UKMTO, Yonhap, IANS,
+PIB, and others). Each story carries its own confidence tag: OFFICIAL,
+ON RECORD, or REPORTED.
 
 ## Run
 
